@@ -1,0 +1,132 @@
+name: Aurora Build
+
+# CI sandbox: builds the private-source C++ Aurora app from a source tag and
+# uploads the packaged output. No source code lives in this repository.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Source tag to build
+        type: string
+        required: true
+      build-type:
+        description: CMake build config
+        type: string
+        default: Release
+
+permissions: {}
+
+jobs:
+  macos:
+    name: Aurora (macOS universal)
+    runs-on: macos-26
+    timeout-minutes: 180
+    env:
+      TAG: ${{ inputs.tag }}
+      BUILD_TYPE: ${{ inputs.build-type }}
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+      ARTIFACT_NAME: macOS-Qt6
+      BUILD_PLATFORM: official
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ secrets.SRC_REPO }}
+          ref: ${{ inputs.tag }}
+          token: ${{ secrets.SRC_TOKEN }}
+          submodules: true
+          persist-credentials: false
+
+      - name: macOS dependencies
+        run: |
+          brew update
+          brew install ninja extra-cmake-modules temurin@17
+          echo "JAVA_HOME=$(/usr/libexec/java_home -v 17)" >> "$GITHUB_ENV"
+          echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT" >> "$GITHUB_ENV"
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          aqtversion: "==3.1.*"
+          version: "6.9.3"
+          modules: qtimageformats qtnetworkauth
+          cache: false
+
+      - name: Configure
+        run: cmake --preset macos_universal
+
+      - name: Build
+        run: cmake --build --preset macos_universal --config "$BUILD_TYPE"
+
+      - name: Tests
+        run: ctest --preset macos_universal --build-config "$BUILD_TYPE"
+
+      - name: Package
+        shell: bash
+        env:
+          INSTALL_DIR: install
+        run: |
+          set -e
+          cmake --install build --config "$BUILD_TYPE"
+
+          cd install
+          chmod +x "AbyssalLauncher.app/Contents/MacOS/abyssallauncher"
+
+          # NO sudo here: a sudo'd codesign leaves a stuck diskimages-helper
+          # that makes the next hdiutil create fail with "Resource busy"
+          # (the ops-shed law). Ad-hoc signing needs no privileges: the
+          # runner user owns the checkout and every staged file.
+          codesign --sign '-' --deep --force \
+            --entitlements ../program_info/AdhocSignedApp.entitlements \
+            --options runtime \
+            "AbyssalLauncher.app/Contents/MacOS/abyssallauncher"
+          mv "AbyssalLauncher.app" "Abyssal Launcher.app"
+
+          ditto -c -k --sequesterRsrc --keepParent "Abyssal Launcher.app" ../AbyssalLauncher.zip
+
+          mkdir -p src
+          cp -R "Abyssal Launcher.app" src/
+          ln -s /Applications src/
+
+          # bounded + retried: a hung hdiutil must die loud here, not eat
+          # the job (ops-shed law; also reaps any orphan diskimages-helper)
+          pkill -f diskimages-helper 2>/dev/null || true
+          pkill -f "hdiutil" 2>/dev/null || true
+          sleep 2
+          bounded() { perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$@"; }
+          S=$(date +%s)
+          if bounded 600 hdiutil create \
+              -volname "Abyssal Launcher ${TAG#v}" \
+              -srcfolder src \
+              -ov -format ULMO \
+              "../AbyssalLauncher.dmg"; then
+            echo "dmg ok in $(( $(date +%s) - S ))s"
+          else
+            RC=$?
+            echo "hdiutil create failed rc=$RC - reaping and retrying once" >&2
+            pkill -f diskimages-helper 2>/dev/null || true
+            sleep 5
+            bounded 600 hdiutil create \
+                -volname "Abyssal Launcher ${TAG#v}" \
+                -srcfolder src \
+                -ov -format ULMO \
+                "../AbyssalLauncher.dmg"
+          fi
+
+      - name: Checksums
+        run: |
+          shasum -a 256 AbyssalLauncher.dmg > AbyssalLauncher.dmg.sha256
+          shasum -a 256 AbyssalLauncher.zip > AbyssalLauncher.zip.sha256
+
+      - name: Save build output artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aurora-build-output
+          path: |
+            AbyssalLauncher.dmg
+            AbyssalLauncher.dmg.sha256
+            AbyssalLauncher.zip
+            AbyssalLauncher.zip.sha256
+          retention-days: 1
+          if-no-files-found: error
