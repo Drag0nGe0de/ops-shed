@@ -262,7 +262,7 @@ jobs:
         with:
           name: rust-screenshots
           path: |
-            shots
-            rust-screenshots.tgz
+            rust/shots
+            rust/rust-screenshots.tgz
           retention-days: 3
           if-no-files-found: ignore
