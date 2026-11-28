@@ -247,9 +247,10 @@ jobs:
         # native arch. `|| true` + if-no-files-found: ignore: a capture
         # failure must not fail the BUILD (the artifact upload is the
         # review loop, not a gate).
+        working-directory: rust
         run: |
           mkdir -p shots
-          HOME="$PWD/rust/screenshots/fixtures/home" \
+          HOME="$PWD/screenshots/fixtures/home" \
           AURORA_FAKE_NOW="1790941760754" \
           AURORA_SHOTS="$PWD/shots" \
           ./target/aarch64-apple-darwin/release/"$BIN_NAME" || true
