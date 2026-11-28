@@ -239,3 +239,29 @@ jobs:
             *.dmg
           retention-days: 1
           if-no-files-found: error
+
+      - name: Golden captures (QA screenshot harness)
+        # the app's own AURORA_SHOTS harness: opens, resizes to 1280x800,
+        # captures every page with the committed fixture data dir and the
+        # pinned clock, self-quits. The arm64 binary runs on the runner's
+        # native arch. `|| true` + if-no-files-found: ignore: a capture
+        # failure must not fail the BUILD (the artifact upload is the
+        # review loop, not a gate).
+        run: |
+          mkdir -p shots
+          HOME="$PWD/rust/screenshots/fixtures/home" \
+          AURORA_FAKE_NOW="1790941760754" \
+          AURORA_SHOTS="$PWD/shots" \
+          ./target/aarch64-apple-darwin/release/"$BIN_NAME" || true
+          echo "--- shots ---"; ls -la shots || true
+          tar czf rust-screenshots.tgz shots 2>/dev/null || true
+
+      - name: Upload screenshots artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-screenshots
+          path: |
+            shots
+            rust-screenshots.tgz
+          retention-days: 3
+          if-no-files-found: ignore
